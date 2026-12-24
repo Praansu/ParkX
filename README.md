@@ -11,16 +11,26 @@ Smart parking across three layers: **ESP32 sensor firmware**, a **FastAPI backen
 
 ## How it works
 
+```mermaid
+flowchart LR
+    subgraph FH["ESP32 firmware (smart_parking_v2)"]
+        S["IR slot sensors V0-V2<br/>ultrasonic entry V4<br/>exit IR, servo gate V5"]
+    end
+    S -->|"Blynk cloud, virtual pins V0-V8, push every 2s"| B
+    subgraph FB["FastAPI backend (parking_backend)"]
+        B["Polls Blynk every 2s"]
+        B --> DB[("SQLite<br/>events, alerts, bookings,<br/>lots, slots, payments")]
+        B --> AN["Anomaly loop<br/>stuck bay, full lot, offline sensor"]
+        B --> API["JSON API + serves dashboard"]
+    end
+    API -->|"dashboard polls /status every 2s"| D["Dashboard (frontend/)<br/>green = free, red = taken"]
+    P["Khalti / eSewa / test payments"] -->|"server-side verify only"| B
+    C["Chatbot: Ollama, then Groq fallback"] -->|"checks live bay state first"| B
 ```
-[IR slot sensors + ultrasonic entry/exit]   ESP32 firmware (non-blocking loop)
-        │  Blynk cloud, virtual pins V0–V8, pushed every 2s
-        ▼
-[FastAPI backend]   polls Blynk, stores events/bookings/alerts in SQLite,
-                    runs anomaly checks, serves the dashboard + JSON API
-        │
-        ▼
-[Dashboard]   one page, polls /status every 2s. Green means free, red means taken.
-```
+
+![ParkX dashboard running locally with no hardware attached](docs/dashboard.png)
+
+*Dashboard on a fresh local run: all three bays read free because no ESP32 is connected, and the Blynk banner says so instead of faking sensor data.*
 
 No WebSockets — plain polling. The dashboard refreshes bay state, bookings, analytics and alerts on a 2-second tick, which is plenty for parked cars.
 

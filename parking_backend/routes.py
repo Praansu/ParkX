@@ -67,6 +67,7 @@ def _slot_count_of(lot: dict) -> int:
 class SimulateRequest(BaseModel):
     action: str
     slot: Optional[int] = None
+    lot_id: str = "main"
 
 
 def _sim_gate(x_api_key: Optional[str]):
@@ -92,14 +93,16 @@ async def simulate(
     (owner key required)."""
     _sim_gate(x_api_key)
     if simulator.is_enabled():
+        _lot_or_404(body.lot_id)
         try:
-            snap = simulator.apply(body.action, body.slot)
+            snap = simulator.apply(body.action, body.slot, lot_id=body.lot_id)
         except ValueError as e:
             raise HTTPException(400, str(e))
         return {
             "status": "ok",
             "action": body.action,
             "mode": "simulation",
+            "lot_id": body.lot_id,
             "slots": snap["slots"],
             "gate": snap["gate"],
             "free": sum(snap["slots"]),
@@ -110,24 +113,39 @@ async def simulate(
 
 @router.post("/simulate/seed")
 async def simulate_seed(
+    lot_id: str = "main",
     x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
 ):
-    """Load the seeded demo state (bay 1 and 3 occupied, gate open).
-    Simulator mode only."""
+    """Load a lot's seeded demo state (default lot: bay 1 and 3 occupied,
+    gate open; demo lots have their own patterns). Simulator mode only."""
     _sim_gate(x_api_key)
     if not simulator.is_enabled():
         raise HTTPException(
             400, "Simulator mode is not enabled (set PARKX_SIMULATE=1)."
         )
-    snap = simulator.seed_demo()
+    _lot_or_404(lot_id)
+    snap = simulator.seed_demo(lot_id)
     return {
         "status": "ok",
         "action": "seed",
         "mode": "simulation",
+        "lot_id": lot_id,
         "slots": snap["slots"],
         "gate": snap["gate"],
         "free": sum(snap["slots"]),
     }
+
+
+@router.get("/public-lots")
+async def public_lots():
+    """Lot id/name/bay count for the dashboard lot picker. Public by
+    design: the same information /status already exposes per lot, and
+    the picker needs a list before any operator key exists. Tokens and
+    pricing stay behind the attendant/owner endpoints."""
+    return [
+        {"id": lot["id"], "name": lot["name"], "slot_count": _slot_count_of(lot)}
+        for lot in db.list_lots()
+    ]
 
 
 @router.get("/status")
@@ -138,9 +156,9 @@ async def get_status(lot_id: str = "main"):
     lot = _lot_or_404(lot_id)
     n = _slot_count_of(lot)
     sim = simulator.is_enabled()
-    if sim and lot_id == simulator.default_lot_id() and lot_id not in blynk.lot_states:
+    if sim and lot_id not in blynk.lot_states:
         # Boot seed may not have run (e.g. serverless entrypoint): seed lazily.
-        simulator.seed_demo()
+        simulator.seed_demo(lot_id)
     snap = blynk.lot_states.get(lot_id) or {}
     slots = list(snap.get("slots", []))
     slots = (slots + [1] * n)[:n]

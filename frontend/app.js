@@ -7,6 +7,7 @@ const ST = {
   distance: 0,
   online: false,
   simulation: false,
+  lotId: 'main',
   uptime: 0,
   selSlot: 1,
   selTime: null,
@@ -32,6 +33,7 @@ document.addEventListener('DOMContentLoaded', () => {
   startClock();
   startUptime();
 
+  loadLots();
   pollStatus();
   setInterval(pollStatus, 2000);
 
@@ -92,10 +94,24 @@ function showToast(msg, type = 'ok') {
 }
 
 
-// Main poller — runs every 2s
+async function loadLots() {
+  const picker = document.getElementById('lot-picker');
+  if (!picker) return;
+  try {
+    const res = await fetch(`${API_URL}/public-lots`);
+    if (!res.ok) return;
+    const lots = await res.json();
+    picker.innerHTML = lots.map(l => `<option value="${l.id}">${l.name}</option>`).join('');
+    if (lots.some(l => l.id === ST.lotId)) picker.value = ST.lotId;
+    picker.addEventListener('change', () => { ST.lotId = picker.value; pollStatus(); });
+  } catch (e) { /* keep the placeholder option; the default lot still polls */ }
+}
+
+
+// Main poller — runs every 2s, for the lot chosen in the picker
 async function pollStatus() {
   try {
-    const res = await fetch(`${API_URL}/status`);
+    const res = await fetch(`${API_URL}/status?lot_id=${encodeURIComponent(ST.lotId)}`);
     if (!res.ok) throw new Error("Offline");
     const d = await res.json();
 
@@ -109,7 +125,7 @@ async function pollStatus() {
 
     const free = d.slot1 + d.slot2 + d.slot3;
     updateConnection();
-    updateMetrics(free);
+    updateMetrics(free, d.slot_count || 3);
     updateGate();
     await updateBookings();
     updateSlotCards();
@@ -157,9 +173,9 @@ function updateConnection() {
   }
 }
 
-function updateMetrics(free) {
+function updateMetrics(free, total = 3) {
   const fEl = document.getElementById('si-free');
-  if (fEl) { fEl.textContent = `${free} / 3`; fEl.style.color = free > 0 ? 'var(--green)' : 'var(--red)'; }
+  if (fEl) { fEl.textContent = `${free} / ${total}`; fEl.style.color = free > 0 ? 'var(--green)' : 'var(--red)'; }
 
   const gEl = document.getElementById('si-gate');
   if (gEl) {
@@ -522,7 +538,7 @@ function initSimControls() {
     fetch(`${API_URL}/simulate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action })
+      body: JSON.stringify({ action, lot_id: ST.lotId })
     }).catch(() => {});
   };
 

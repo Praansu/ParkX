@@ -109,6 +109,12 @@ On boot the simulator seeds a demo state (bay 1 and 3 occupied, bay 2 free, gate
 
 `POST /api/simulate/seed` reloads the seeded demo state at any time. Every action is logged to the events table as `simulated`, so the analytics charts move too. Virtual state is in-memory and resets on restart (the seed is reapplied on boot).
 
+Three demo lots are seeded on boot — the default lot (bay 2 free), a full downtown lot, and a nearly full riverside lot — each with independent virtual state. The lot picker in the dashboard status strip switches between them, and the Simulate buttons drive whichever lot is selected. `POST /api/simulate` and `POST /api/simulate/seed` accept a `lot_id`; `GET /api/public-lots` lists lots for the picker without an operator key.
+
+![Downtown demo lot selected in the lot picker](docs/simulator-lots.png)
+
+*Downtown selected: full and gate closed, while the default lot keeps its own state. Switching lots keeps each lot's virtual bays where you left them.*
+
 ![ParkX dashboard in simulator mode](docs/simulated-dashboard.png)
 
 *Dashboard in simulator mode: seeded demo state with the simulator banner visible. The hosted demo at https://parkx-rho.vercel.app runs exactly this mode (`api/index.py` forces it and puts SQLite in `/tmp`, so demo data resets when the function recycles and the seed is reapplied).*

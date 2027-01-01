@@ -23,8 +23,9 @@ async def lifespan(app: FastAPI):
     if simulator.is_enabled():
         # Virtual sensors replace the Blynk poller: seed the demo state
         # and let /api/simulate drive it. No hardware is contacted.
-        simulator.seed_demo()
+        seeded = simulator.seed_all_demo_lots()
         print("[ParkX] Simulator mode ON: virtual sensors, Blynk polling disabled.")
+        print(f"[ParkX] Seeded demo lots: {', '.join(sorted(seeded))}")
     else:
         poll_task = asyncio.create_task(blynk.poll_loop())
         anomaly_task = asyncio.create_task(blynk.anomaly_loop())

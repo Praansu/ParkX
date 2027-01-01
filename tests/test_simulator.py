@@ -152,3 +152,63 @@ def test_simulate_still_owner_guarded_when_mode_off(hw_client):
     # seed stays unavailable without simulator mode, even for owners
     r = hw_client.post("/api/simulate/seed", headers={"X-API-Key": owner_key})
     assert r.status_code == 400
+
+
+def _status_for(c, lot_id):
+    r = c.get(f"/api/status?lot_id={lot_id}")
+    assert r.status_code == 200
+    return r.json()
+
+
+def test_demo_lots_seeded_with_different_states(sim_client):
+    main = _status_for(sim_client, "main")
+    downtown = _status_for(sim_client, "downtown")
+    riverside = _status_for(sim_client, "riverside")
+    assert main["slots"] == [0, 1, 0]
+    assert main["gate"] == 1
+    assert downtown["slots"] == [0, 0, 0]
+    assert downtown["gate"] == 0
+    assert downtown["free"] == 0
+    assert riverside["slots"] == [0, 0, 1]
+    assert riverside["gate"] == 1
+
+
+def test_lot_state_is_independent(sim_client):
+    r = sim_client.post("/api/simulate", json={"action": "clear", "lot_id": "downtown"})
+    assert r.status_code == 200
+    assert r.json()["lot_id"] == "downtown"
+    assert _status_for(sim_client, "downtown")["slots"] == [1, 1, 1]
+    # the default lot keeps its own seeded state throughout
+    assert _status_for(sim_client, "main")["slots"] == [0, 1, 0]
+
+    r = sim_client.post(
+        "/api/simulate", json={"action": "occupy", "slot": 3, "lot_id": "riverside"}
+    )
+    assert r.status_code == 200
+    assert _status_for(sim_client, "riverside")["slots"] == [0, 0, 0]
+    assert _status_for(sim_client, "downtown")["slots"] == [1, 1, 1]
+
+
+def test_seed_one_lot_at_a_time(sim_client):
+    sim_client.post("/api/simulate", json={"action": "clear", "lot_id": "downtown"})
+    r = sim_client.post("/api/simulate/seed?lot_id=downtown")
+    assert r.status_code == 200
+    assert r.json()["lot_id"] == "downtown"
+    assert r.json()["slots"] == [0, 0, 0]
+    assert _status_for(sim_client, "downtown")["gate"] == 0
+
+
+def test_simulate_unknown_lot_is_404(sim_client):
+    r = sim_client.post("/api/simulate", json={"action": "fill", "lot_id": "nope"})
+    assert r.status_code == 404
+    r = sim_client.post("/api/simulate/seed?lot_id=nope")
+    assert r.status_code == 404
+
+
+def test_public_lots_listed_without_a_key(sim_client):
+    r = sim_client.get("/api/public-lots")
+    assert r.status_code == 200
+    lots = r.json()
+    assert {lot["id"] for lot in lots} >= {"main", "downtown", "riverside"}
+    for lot in lots:
+        assert set(lot) == {"id", "name", "slot_count"}

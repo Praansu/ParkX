@@ -5,12 +5,20 @@ import secrets
 import base64
 import sqlite3
 from datetime import datetime, timedelta
-from fastapi import APIRouter, Depends, HTTPException
+from typing import Optional
+
+from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel
 
 import parking_backend.database as db
 import parking_backend.blynk as blynk
-from parking_backend.auth import require_attendant, require_owner
+import parking_backend.simulator as simulator
+from parking_backend.auth import (
+    ROLE_RANK,
+    lookup_role,
+    require_attendant,
+    require_owner,
+)
 from parking_backend.blynk import state as blynk_state
 from parking_backend.config import ANPR_ENABLED
 from parking_backend.ai import agent_chat, check_slot_availability
@@ -58,14 +66,68 @@ def _slot_count_of(lot: dict) -> int:
 
 class SimulateRequest(BaseModel):
     action: str
+    slot: Optional[int] = None
+
+
+def _sim_gate(x_api_key: Optional[str]):
+    """Simulator endpoints are open only in simulator mode (a sandbox
+    with no real lot behind it). Otherwise they keep the old owner-only
+    guard: flipping live sensor state is an operator action."""
+    if simulator.is_enabled():
+        return
+    role = lookup_role(x_api_key or "")
+    if role is None:
+        raise HTTPException(401, "Missing or invalid X-API-Key.")
+    if ROLE_RANK.get(role, 0) < ROLE_RANK["owner"]:
+        raise HTTPException(403, "Requires owner role.")
 
 
 @router.post("/simulate")
-async def simulate(body: SimulateRequest, role: str = Depends(require_owner)):
-    """Override sensor state for demos without ESP32 hardware. Owner only —
-    flipping live sensor state is an operator action."""
+async def simulate(
+    body: SimulateRequest,
+    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
+):
+    """Drive sensor state for demos without ESP32 hardware. In simulator
+    mode this writes virtual state; otherwise it sets a Blynk override
+    (owner key required)."""
+    _sim_gate(x_api_key)
+    if simulator.is_enabled():
+        try:
+            snap = simulator.apply(body.action, body.slot)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return {
+            "status": "ok",
+            "action": body.action,
+            "mode": "simulation",
+            "slots": snap["slots"],
+            "gate": snap["gate"],
+            "free": sum(snap["slots"]),
+        }
     blynk.set_simulation(body.action)
-    return {"status": "ok", "action": body.action}
+    return {"status": "ok", "action": body.action, "mode": "override"}
+
+
+@router.post("/simulate/seed")
+async def simulate_seed(
+    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
+):
+    """Load the seeded demo state (bay 1 and 3 occupied, gate open).
+    Simulator mode only."""
+    _sim_gate(x_api_key)
+    if not simulator.is_enabled():
+        raise HTTPException(
+            400, "Simulator mode is not enabled (set PARKX_SIMULATE=1)."
+        )
+    snap = simulator.seed_demo()
+    return {
+        "status": "ok",
+        "action": "seed",
+        "mode": "simulation",
+        "slots": snap["slots"],
+        "gate": snap["gate"],
+        "free": sum(snap["slots"]),
+    }
 
 
 @router.get("/status")
@@ -75,6 +137,10 @@ async def get_status(lot_id: str = "main"):
     3-bay lot); the `slots` array carries every bay."""
     lot = _lot_or_404(lot_id)
     n = _slot_count_of(lot)
+    sim = simulator.is_enabled()
+    if sim and lot_id == simulator.default_lot_id() and lot_id not in blynk.lot_states:
+        # Boot seed may not have run (e.g. serverless entrypoint): seed lazily.
+        simulator.seed_demo()
     snap = blynk.lot_states.get(lot_id) or {}
     slots = list(snap.get("slots", []))
     slots = (slots + [1] * n)[:n]
@@ -92,6 +158,8 @@ async def get_status(lot_id: str = "main"):
         "slot_count": n,
         "slots": slots,
         "free": sum(slots),
+        "simulation": sim,
+        "source": "simulation" if sim else "hardware",
     }
 
 

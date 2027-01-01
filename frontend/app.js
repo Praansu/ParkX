@@ -6,6 +6,7 @@ const ST = {
   gate: false,
   distance: 0,
   online: false,
+  simulation: false,
   uptime: 0,
   selSlot: 1,
   selTime: null,
@@ -104,6 +105,7 @@ async function pollStatus() {
     ST.gate = d.gate === 1;
     ST.distance = d.distance;
     ST.online = d.online;
+    ST.simulation = d.simulation === true;
 
     const free = d.slot1 + d.slot2 + d.slot3;
     updateConnection();
@@ -130,17 +132,28 @@ function updateConnection() {
   const lbl = document.getElementById('clbl');
   const chip = document.getElementById('blynk-chip');
   const off = document.getElementById('offnotice');
+  const sim = document.getElementById('simnotice');
 
-  if (ST.online) {
+  if (ST.simulation) {
+    // Virtual sensors are driving the dashboard: say so in amber instead
+    // of pretending an ESP32 cluster is connected.
+    if (dot) dot.className = 'conn-dot live';
+    if (lbl) lbl.textContent = 'SIMULATOR MODE - NO HARDWARE';
+    if (chip) { chip.className = 'chip c-amber'; chip.textContent = 'Simulator - Demo Mode'; }
+    if (off) off.classList.remove('show');
+    if (sim) sim.classList.add('show');
+  } else if (ST.online) {
     if (dot) dot.className = 'conn-dot live';
     if (lbl) lbl.textContent = 'ESP32 CLUSTER ACTIVE';
     if (chip) { chip.className = 'chip c-green'; chip.textContent = 'Blynk - Connected'; }
     if (off) off.classList.remove('show');
+    if (sim) sim.classList.remove('show');
   } else {
     if (dot) dot.className = 'conn-dot dead';
     if (lbl) lbl.textContent = 'ESP32 CLUSTER OFFLINE';
     if (chip) { chip.className = 'chip c-red'; chip.textContent = 'Blynk - Offline'; }
     if (off) off.classList.add('show');
+    if (sim) sim.classList.remove('show');
   }
 }
 

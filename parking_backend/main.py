@@ -1,5 +1,7 @@
 import asyncio
 from contextlib import asynccontextmanager
+from pathlib import Path
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -7,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 import parking_backend.config as config
 import parking_backend.database as db
 import parking_backend.blynk as blynk
+import parking_backend.simulator as simulator
 from parking_backend.auth import seed_admin_from_env
 from parking_backend.routes import router
 
@@ -16,18 +19,26 @@ async def lifespan(app: FastAPI):
     db.init_db()
     seed_admin_from_env()
 
-    poll_task = asyncio.create_task(blynk.poll_loop())
-    anomaly_task = asyncio.create_task(blynk.anomaly_loop())
+    poll_task = anomaly_task = None
+    if simulator.is_enabled():
+        # Virtual sensors replace the Blynk poller: seed the demo state
+        # and let /api/simulate drive it. No hardware is contacted.
+        simulator.seed_demo()
+        print("[ParkX] Simulator mode ON: virtual sensors, Blynk polling disabled.")
+    else:
+        poll_task = asyncio.create_task(blynk.poll_loop())
+        anomaly_task = asyncio.create_task(blynk.anomaly_loop())
+        print(
+            f"[ParkX] Polling Blynk every {config.POLL_INTERVAL}s | Anomaly check every {config.ANOMALY_CHECK_INTERVAL}s"
+        )
 
     print(f"[ParkX] Running on http://localhost:{config.PORT}")
-    print(
-        f"[ParkX] Polling Blynk every {config.POLL_INTERVAL}s | Anomaly check every {config.ANOMALY_CHECK_INTERVAL}s"
-    )
 
     yield
 
-    poll_task.cancel()
-    anomaly_task.cancel()
+    for task in (poll_task, anomaly_task):
+        if task:
+            task.cancel()
     print("[ParkX] Shut down.")
 
 
@@ -43,5 +54,8 @@ app.add_middleware(
 
 app.include_router(router)
 
-# Serve frontend as static files so http://localhost:8000 shows the dashboard
-app.mount("/", StaticFiles(directory="frontend", html=True), name="frontend")
+# Serve frontend as static files so http://localhost:8000 shows the dashboard.
+# Resolved from this file, not the process cwd, so hosted entrypoints
+# (e.g. Vercel's api/index.py) find it regardless of working directory.
+_FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+app.mount("/", StaticFiles(directory=str(_FRONTEND_DIR), html=True), name="frontend")

@@ -9,6 +9,8 @@
 
 Smart parking across three layers: **ESP32 sensor firmware**, a **FastAPI backend**, and a **dashboard** served by the same backend. I got tired of circling parking lots, and I wanted to feel what an IoT project with real moving parts is like.
 
+**Live demo (simulator mode, no hardware attached): https://parkx-rho.vercel.app**
+
 ## How it works
 
 ```mermaid
@@ -50,7 +52,8 @@ FastAPI app (`main.py`, lifespan-managed). Two background loops start with the s
 | Endpoint | Method | What it does |
 |----------|--------|-------------|
 | `/status` | GET | Live bay state, free count, gate (`?lot_id=` for other lots) |
-| `/simulate` | POST | Fake a sensor reading — demo without hardware |
+| `/simulate` | POST | Fake a sensor reading — demo without hardware (see simulator mode below) |
+| `/simulate/seed` | POST | Reload the seeded demo state (simulator mode only) |
 | `/bookings` | GET / POST | List (optional `?lot_id=`) / create bookings with per-lot pricing |
 | `/lots` | GET / POST | List lots (attendant) / create a lot with slot count + pricing (owner) |
 | `/bookings/{id}/cancel` | POST | Cancel a booking |
@@ -60,7 +63,7 @@ FastAPI app (`main.py`, lifespan-managed). Two background loops start with the s
 | `/alerts` | GET | Anomaly alerts, latest first (operator key) |
 | `/anpr` | GET / POST | Number-plate endpoint — disabled stub unless an ESP32-CAM is attached |
 
-Operator endpoints (`/bookings` list, cancel, `/simulate`, `/alerts`) need an `X-API-Key` header. Roles: owner (everything) vs attendant (bookings + alerts). Set `ADMIN_API_KEY` once, restart, then remove it — the key hash lives in the DB.
+Operator endpoints (`/bookings` list, cancel, `/simulate`, `/alerts`) need an `X-API-Key` header (the simulate endpoints are open only while simulator mode is on; see below). Roles: owner (everything) vs attendant (bookings + alerts). Set `ADMIN_API_KEY` once, restart, then remove it — the key hash lives in the DB.
 
 The chatbot (`ai.py`) tries local Ollama first (`llama3.2:3b`), falls back to Groq (`llama-3.1-8b-instant`). It parses fuzzy dates ("tomorrow", "next Monday") into real dates, checks live bay state and existing bookings before answering, and quotes prices. It works well for booking questions; anything outside parking, it will happily make up — that's on the TODO list to constrain.
 
@@ -85,10 +88,32 @@ cp .env.example .env        # fill in BLYNK_TOKEN at minimum
 pip install -r requirements.txt
 python backend.py           # dashboard at http://localhost:8000
 
-# 2. No hardware? Use the simulator
-# open the dashboard and hit "Simulate", or:
+# 2. No hardware? Run in simulator mode instead (see below):
+PARKX_SIMULATE=1 python backend.py   # dashboard at http://localhost:8000
 curl -X POST http://localhost:8000/api/simulate -H "Content-Type: application/json" -d '{"action": "fill"}'
 ```
+
+## Running without hardware (simulator mode)
+
+With `PARKX_SIMULATE=1` the backend skips Blynk polling entirely and a virtual sensor state (`parking_backend/simulator.py`) publishes the same snapshots real hardware would, so `/api/status`, bookings, analytics and the dashboard all work with nothing plugged in. Status additionally reports `"simulation": true` and `"source": "simulation"`, and the dashboard shows an amber "Simulator - Demo Mode" chip plus a banner saying no ESP32 is connected, instead of pretending otherwise.
+
+On boot the simulator seeds a demo state (bay 1 and 3 occupied, bay 2 free, gate open). Drive it with:
+
+| Action (`POST /api/simulate`) | Effect |
+|---|---|
+| `fill` / `clear` | Occupy every bay / free every bay |
+| `occupy`, `free` | One bay, with `"slot": 1..N` |
+| `gate` | Toggle the barrier |
+| `entry`, `exit`, `gate_off` | Legacy actions the dashboard's Simulate buttons use |
+| `reset` | All bays free, gate closed |
+
+`POST /api/simulate/seed` reloads the seeded demo state at any time. Every action is logged to the events table as `simulated`, so the analytics charts move too. Virtual state is in-memory and resets on restart (the seed is reapplied on boot).
+
+![ParkX dashboard in simulator mode](docs/simulated-dashboard.png)
+
+*Dashboard in simulator mode: seeded demo state with the simulator banner visible. The hosted demo at https://parkx-rho.vercel.app runs exactly this mode (`api/index.py` forces it and puts SQLite in `/tmp`, so demo data resets when the function recycles and the seed is reapplied).*
+
+One caution: the simulate endpoints are unauthenticated in simulator mode, because there is no real lot behind them. Never enable simulator mode on a server watching actual hardware; with it off, `/api/simulate` keeps its owner-key guard and acts as a Blynk override.
 
 Optional extras in `.env`: `OLLAMA_*` / `GROQ_*` for the chatbot, Gmail app-password settings for email alerts, `DB_PATH`, `PORT`.
 
@@ -107,12 +132,14 @@ parking_backend/
   main.py               — FastAPI app, lifespan loops, serves frontend/
   routes.py             — all API endpoints
   blynk.py              — Blynk polling + anomaly detection
+  simulator.py          — virtual sensors for hardware-free demo mode (PARKX_SIMULATE=1)
   ai.py                 — chatbot (Ollama → Groq fallback)
   payments.py           — gateway interface (Khalti / eSewa / test) + state machine
   auth.py               — operator API keys (owner / attendant roles)
   database.py           — SQLite: events, alerts, bookings, payments, operators, lots, slots
   config.py             — env-driven settings
-tests/                  — pytest: payments state machine, gateways, auth, multi-lot
+tests/                  — pytest: payments state machine, gateways, auth, multi-lot, simulator
+api/index.py            — Vercel entrypoint for the hosted simulator demo
 frontend/               — dashboard (index.html, app.js, style.css)
 smart_parking_v2/       — ESP32 firmware (.ino + config.h.example)
 ```

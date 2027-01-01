@@ -7,6 +7,14 @@ POLL_INTERVAL = int(os.getenv("POLL_INTERVAL", "2"))
 # Which lot the legacy env BLYNK_TOKEN belongs to (default lot id).
 LOT_ID = os.getenv("LOT_ID", "main")
 
+# Simulator mode — virtual sensors drive the dashboard instead of Blynk
+# polling real ESP32 hardware. For demos, CI, and the public Vercel demo
+# only; never enable on a server watching a real lot (the simulate
+# endpoints are unauthenticated in this mode). See simulator.py.
+SIMULATE_MODE = os.getenv(
+    "PARKX_SIMULATE", os.getenv("PREDICT_PARK_SIMULATE", "")
+).lower() in ("1", "true", "yes", "on")
+
 # AI backends — tries Ollama first, falls back to Groq
 OLLAMA_ACTIVE = os.getenv("OLLAMA_ACTIVE", "true").lower() == "true"
 OLLAMA_BASE = os.getenv("OLLAMA_BASE", "http://localhost:11434")

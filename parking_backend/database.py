@@ -76,6 +76,7 @@ def init_db():
                 slot_count  INTEGER NOT NULL DEFAULT 3,
                 pricing_json TEXT   DEFAULT '',
                 blynk_token TEXT    DEFAULT '',
+                owner_operator_id INTEGER,
                 created_at  TEXT    NOT NULL DEFAULT (datetime('now'))
             );
 
@@ -109,6 +110,14 @@ def init_db():
         ]
         if "lot_id" not in event_cols:
             conn.execute("ALTER TABLE events ADD COLUMN lot_id TEXT DEFAULT 'main'")
+    # Cloud C1: lot ownership. NULL = legacy/demo lot with no owner;
+    # stamped at creation by the API from now on.
+    with get_connection() as conn:
+        lot_cols = [
+            r["name"] for r in conn.execute("PRAGMA table_info(lots)").fetchall()
+        ]
+        if "owner_operator_id" not in lot_cols:
+            conn.execute("ALTER TABLE lots ADD COLUMN owner_operator_id INTEGER")
     seed_default_lot()
     print(f"[DB] Tables ready at {DB_PATH}")
 
@@ -144,13 +153,14 @@ def create_lot(
     slot_count: int,
     pricing_json: str = "",
     blynk_token: str = "",
+    owner_operator_id=None,
 ):
     if slot_count < 1 or slot_count > 200:
         raise ValueError("slot_count must be between 1 and 200")
     with get_connection() as conn:
         conn.execute(
-            "INSERT INTO lots(id, name, slot_count, pricing_json, blynk_token) VALUES(?,?,?,?,?)",
-            (lot_id, name, slot_count, pricing_json, blynk_token),
+            "INSERT INTO lots(id, name, slot_count, pricing_json, blynk_token, owner_operator_id) VALUES(?,?,?,?,?,?)",
+            (lot_id, name, slot_count, pricing_json, blynk_token, owner_operator_id),
         )
         for n in range(1, slot_count + 1):
             conn.execute(
@@ -186,7 +196,15 @@ def get_lot_price(lot_id: str, hours: int) -> int:
     return PRICES.get(hours, 50)
 
 
-def log_event(slot1_state, slot2_state, slot3_state, gate_state, event_type, detail="", lot_id="main"):
+def log_event(
+    slot1_state,
+    slot2_state,
+    slot3_state,
+    gate_state,
+    event_type,
+    detail="",
+    lot_id="main",
+):
     with get_connection() as conn:
         conn.execute(
             "INSERT INTO events(ts,slot1,slot2,slot3,gate,event_type,detail,lot_id) VALUES(?,?,?,?,?,?,?,?)",

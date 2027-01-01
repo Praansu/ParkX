@@ -28,6 +28,7 @@ try:
     async def _get_key(key: Optional[str] = Depends(_header_scheme)) -> Optional[str]:
         return key
 except Exception:  # pragma: no cover - import-time safety
+
     async def _get_key() -> Optional[str]:  # type: ignore[misc]
         return None
 
@@ -47,6 +48,20 @@ def create_operator(name: str, role: str = "attendant") -> str:
             (name, role, hash_key(raw)),
         )
     return raw
+
+
+def lookup_operator(raw_key: str) -> Optional[dict]:
+    """Operator row for a raw key: {id, name, role}, or None. Routes
+    that need to know WHICH operator is calling (lot ownership) use
+    this; role-only guards keep using lookup_role."""
+    if not raw_key:
+        return None
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT id, name, role FROM operators WHERE key_hash = ? AND active = 1",
+            (hash_key(raw_key),),
+        ).fetchone()
+    return dict(row) if row else None
 
 
 def lookup_role(raw_key: str) -> Optional[str]:
@@ -69,9 +84,7 @@ def seed_admin_from_env() -> Optional[str]:
     if not raw:
         return None
     with get_connection() as conn:
-        exists = conn.execute(
-            "SELECT 1 FROM operators WHERE name = 'admin'"
-        ).fetchone()
+        exists = conn.execute("SELECT 1 FROM operators WHERE name = 'admin'").fetchone()
         if exists:
             return None
         conn.execute(

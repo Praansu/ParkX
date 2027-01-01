@@ -65,6 +65,8 @@ FastAPI app (`main.py`, lifespan-managed). Two background loops start with the s
 
 Operator endpoints (`/bookings` list, cancel, `/simulate`, `/alerts`) need an `X-API-Key` header (the simulate endpoints are open only while simulator mode is on; see below). Roles: owner (everything) vs attendant (bookings + alerts). Set `ADMIN_API_KEY` once, restart, then remove it — the key hash lives in the DB.
 
+Lot ownership (Cloud C1, first slice): a lot created through the API is stamped with the creating operator. Owner keys see every lot; attendant keys list only lots stamped with their own operator id, see only those lots' bookings, and can cancel only bookings in them. Legacy and simulator demo lots have no owner: they stay visible to owner keys, and simulator mode remains the open sandbox it was. Public status and booking creation are unchanged — ownership scopes operator work, not driver-facing reads.
+
 The chatbot (`ai.py`) tries local Ollama first (`llama3.2:3b`), falls back to Groq (`llama-3.1-8b-instant`). It parses fuzzy dates ("tomorrow", "next Monday") into real dates, checks live bay state and existing bookings before answering, and quotes prices. It works well for booking questions; anything outside parking, it will happily make up — that's on the TODO list to constrain.
 
 ## Payments (Khalti / eSewa / test mode)

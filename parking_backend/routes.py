@@ -15,6 +15,7 @@ import parking_backend.blynk as blynk
 import parking_backend.simulator as simulator
 from parking_backend.auth import (
     ROLE_RANK,
+    lookup_operator,
     lookup_role,
     require_attendant,
     require_owner,
@@ -62,6 +63,27 @@ def _slot_count_of(lot: dict) -> int:
         return max(1, int(lot.get("slot_count") or 3))
     except (TypeError, ValueError):
         return 3
+
+
+def _require_operator(x_api_key: Optional[str], min_role: str) -> dict:
+    """Like the Depends guards, but returns the operator row so routes
+    can scope work to the caller (lot ownership). Same error texts."""
+    op = lookup_operator(x_api_key or "")
+    if op is None:
+        raise HTTPException(401, "Missing or invalid X-API-Key.")
+    if ROLE_RANK.get(op["role"], 0) < ROLE_RANK[min_role]:
+        raise HTTPException(403, f"Requires {min_role} role.")
+    return op
+
+
+def _visible_lots(op: dict):
+    """Owner-role operators see every lot (platform level). Attendants
+    see only lots stamped with their operator id. Ownerless legacy and
+    demo lots therefore show for owner keys only."""
+    lots = db.list_lots()
+    if op["role"] == "owner":
+        return lots
+    return [lot for lot in lots if lot.get("owner_operator_id") == op["id"]]
 
 
 class SimulateRequest(BaseModel):
@@ -185,8 +207,16 @@ async def get_status(lot_id: str = "main"):
 
 
 @router.get("/bookings")
-async def get_bookings(role: str = Depends(require_attendant), lot_id: str = None):
-    return db.get_bookings(lot_id=lot_id)
+async def get_bookings(
+    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
+    lot_id: str = None,
+):
+    op = _require_operator(x_api_key, "attendant")
+    rows = db.get_bookings(lot_id=lot_id)
+    if op["role"] != "owner":
+        own = {lot["id"] for lot in _visible_lots(op)}
+        rows = [b for b in rows if b.get("lot_id", "main") in own]
+    return rows
 
 
 @router.post("/bookings")
@@ -228,10 +258,22 @@ async def create_booking(req: BookingRequest):
 
 
 @router.post("/bookings/{booking_id}/cancel")
-async def cancel_booking(booking_id: str, role: str = Depends(require_attendant)):
+async def cancel_booking(
+    booking_id: str,
+    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
+):
+    op = _require_operator(x_api_key, "attendant")
     bid = booking_id.strip().upper()
-    if not db.get_booking_by_id(bid):
+    booking = db.get_booking_by_id(bid)
+    if not booking:
         raise HTTPException(404, f"Booking {bid} not found.")
+    lot = db.get_lot(booking.get("lot_id") or "main")
+    if op["role"] != "owner" and (
+        lot is None or lot.get("owner_operator_id") != op["id"]
+    ):
+        raise HTTPException(
+            403, f"Attendant does not operate lot {booking.get('lot_id') or 'main'}."
+        )
     try:
         db.update_booking_status(bid, "CANCELLED")
         blynk.trigger_blynk_resync()
@@ -389,12 +431,19 @@ async def chat(body: ChatMessage):
 
 
 @router.get("/lots")
-async def list_lots_ep(role: str = Depends(require_attendant)):
-    return db.list_lots()
+async def list_lots_ep(
+    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
+):
+    op = _require_operator(x_api_key, "attendant")
+    return _visible_lots(op)
 
 
 @router.post("/lots")
-async def create_lot_ep(body: LotCreate, role: str = Depends(require_owner)):
+async def create_lot_ep(
+    body: LotCreate,
+    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
+):
+    op = _require_operator(x_api_key, "owner")
     try:
         db.create_lot(
             body.lot_id.strip(),
@@ -402,6 +451,7 @@ async def create_lot_ep(body: LotCreate, role: str = Depends(require_owner)):
             body.slot_count,
             body.pricing_json,
             body.blynk_token,
+            owner_operator_id=op["id"],
         )
     except ValueError as e:
         raise HTTPException(400, str(e))
